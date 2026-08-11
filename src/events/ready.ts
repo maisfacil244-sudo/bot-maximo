@@ -36,6 +36,15 @@ export default {
     // Atualizar a cada 15 segundos
     setInterval(updateActivity, 15000);
 
+    // Inicializar voice handler após o bot estar pronto e ter carregado os canais
+    if (client.voiceHandler) {
+      // Aguardar 3 segundos para garantir que todos os canais foram carregados
+      setTimeout(() => {
+        Logger.info('🎤 Iniciando conexão de voz...');
+        client.voiceHandler.initialize();
+      }, 3000);
+    }
+
     // Estatísticas periódicas
     setInterval(() => {
       Logger.info(`📊 Status: ${client.guilds.cache.size} servidores | ${client.users.cache.size} usuários`);

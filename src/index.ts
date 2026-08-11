@@ -55,13 +55,11 @@ async function main() {
     // Registrar comandos slash (descomente se quiser registrar os comandos)
     // await commandHandler.registerCommands();
 
+    // Salvar voiceHandler no client para usar no ready
+    client.voiceHandler = voiceHandler;
+
     // Login
     await client.login(config.token);
-
-    // Inicializar voice handler após login
-    client.once('ready', () => {
-      voiceHandler.initialize();
-    });
 
   } catch (error) {
     Logger.error('Erro ao iniciar o bot:', error as Error);

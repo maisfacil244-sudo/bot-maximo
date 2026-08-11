@@ -1,9 +1,11 @@
 import { Client, Collection, ChatInputCommandInteraction, PermissionResolvable } from 'discord.js';
+import { VoiceHandler } from '../handlers/voiceHandler';
 
 export interface ExtendedClient extends Client {
   commands: Collection<string, Command>;
   cooldowns: Collection<string, Collection<string, number>>;
   config: BotConfig;
+  voiceHandler?: VoiceHandler;
 }
 
 export interface Command {

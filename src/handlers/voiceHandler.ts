@@ -16,6 +16,7 @@ export class VoiceHandler {
   private reconnectAttempts = 0;
   private maxReconnectAttempts = 5;
   private voiceChannelId: string;
+  private lastHealthCheck = 0;
 
   constructor(client: ExtendedClient) {
     this.client = client;
@@ -24,17 +25,22 @@ export class VoiceHandler {
 
   async initialize(): Promise<void> {
     if (!this.voiceChannelId) {
-      Logger.warn('AUTO_JOIN_VOICE_CHANNEL não configurado no .env');
+      Logger.error('❌ AUTO_JOIN_VOICE_CHANNEL não configurado no .env!');
+      Logger.info('💡 Configure AUTO_JOIN_VOICE_CHANNEL no arquivo .env com o ID do canal');
       return;
     }
 
-    Logger.info(`Tentando entrar no canal de voz: ${this.voiceChannelId}`);
+    Logger.info(`🎤 Tentando entrar no canal de voz: ${this.voiceChannelId}`);
+    Logger.info(`📊 Total de canais em cache: ${this.client.channels.cache.size}`);
+    Logger.info(`📊 Total de servidores: ${this.client.guilds.cache.size}`);
     
     try {
       await this.joinVoiceChannel();
+      // Configurar handler de reconexão automática
+      this.setupReconnectHandler();
     } catch (error) {
-      Logger.error('Falha ao conectar ao canal de voz na inicialização');
-      // Não tentar reconectar automaticamente no início para evitar spam
+      Logger.error('❌ Falha ao conectar ao canal de voz na inicialização:', error);
+      Logger.info('🔄 O sistema vai tentar reconectar automaticamente...');
     }
   }
 
@@ -86,33 +92,43 @@ export class VoiceHandler {
 
       this.connection.subscribe(player);
 
-      // Aguardar conexão com timeout bem maior (120 segundos)
+      // Aguardar conexão com timeout
       try {
-        await entersState(this.connection, VoiceConnectionStatus.Ready, 120_000);
+        await entersState(this.connection, VoiceConnectionStatus.Ready, 30_000);
         Logger.success(`✅ Conectado ao canal de voz: ${channel.name} (${channel.guild.name})`);
         this.reconnectAttempts = 0;
       } catch (error) {
         // Se deu timeout mas a conexão parece ativa, considerar sucesso
         if (this.connection.state.status !== VoiceConnectionStatus.Destroyed) {
           Logger.warn(`⚠️ Timeout na conexão, mas estado é: ${this.connection.state.status}`);
-          Logger.info(`Considerando conexão bem-sucedida.`);
-          this.reconnectAttempts = 0;
+          
+          // Aguardar mais um pouco para ver se estabiliza
+          await new Promise(resolve => setTimeout(resolve, 5000));
+          
+          if (this.connection.state.status === VoiceConnectionStatus.Ready) {
+            Logger.success(`✅ Conexão estabilizada no canal de voz: ${channel.name}`);
+            this.reconnectAttempts = 0;
+          } else {
+            Logger.info(`Estado atual: ${this.connection.state.status} - Conexão pode ainda estar estabelecendo`);
+          }
         } else {
           throw error;
         }
       }
 
-      // Monitorar estado da conexão
+      // Monitorar estado da conexão para reconexão automática
       this.connection.on(VoiceConnectionStatus.Disconnected, async () => {
+        Logger.warn('⚠️ Desconectado do canal de voz! Tentando reconectar...');
         try {
+          // Tentar reconectar rapidamente (pode ser apenas perda temporária)
           await Promise.race([
             entersState(this.connection!, VoiceConnectionStatus.Signalling, 5_000),
             entersState(this.connection!, VoiceConnectionStatus.Connecting, 5_000),
           ]);
-          // Parece estar se reconectando
+          Logger.info('🔄 Reconexão automática em progresso...');
         } catch (error) {
-          // Desconectado permanentemente
-          Logger.warn('Desconectado do canal de voz. Tentando reconectar...');
+          // Desconectado permanentemente - forçar reconexão completa
+          Logger.error('❌ Desconectado permanentemente. Iniciando reconexão completa...');
           this.connection?.destroy();
           this.connection = null;
           await this.attemptReconnect();
@@ -120,12 +136,19 @@ export class VoiceHandler {
       });
 
       this.connection.on(VoiceConnectionStatus.Destroyed, () => {
-        Logger.warn('Conexão de voz destruída.');
+        Logger.warn('🔴 Conexão de voz destruída.');
         this.connection = null;
       });
 
       this.connection.on('error', (error) => {
-        Logger.error('Erro na conexão de voz:', error);
+        Logger.error('❌ Erro na conexão de voz:', error);
+        // Tentar reconectar após erro
+        setTimeout(() => {
+          if (!this.connection || this.connection.state.status === VoiceConnectionStatus.Destroyed) {
+            Logger.info('🔄 Tentando reconectar após erro...');
+            this.attemptReconnect();
+          }
+        }, 5000);
       });
 
     } catch (error) {
@@ -143,33 +166,46 @@ export class VoiceHandler {
     }
 
     if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-      Logger.error(`Máximo de tentativas de reconexão atingido (${this.maxReconnectAttempts})`);
-      Logger.info('Use o comando !voice reconnect para tentar conectar manualmente.');
+      Logger.error(`❌ Máximo de tentativas de reconexão atingido (${this.maxReconnectAttempts})`);
+      Logger.info('💡 Use o comando /voice para tentar conectar manualmente.');
       this.reconnectAttempts = 0; // Reset para permitir comando manual
       return;
     }
 
     this.reconnectAttempts++;
-    const delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts), 30000); // Exponential backoff
+    const delay = Math.min(5000 * this.reconnectAttempts, 60000); // 5s, 10s, 15s, 20s, 25s (max 60s)
 
-    Logger.info(`Tentativa de reconexão ${this.reconnectAttempts}/${this.maxReconnectAttempts} em ${delay / 1000}s...`);
+    Logger.info(`🔄 Tentativa de reconexão ${this.reconnectAttempts}/${this.maxReconnectAttempts} em ${delay / 1000}s...`);
 
     setTimeout(() => {
       this.joinVoiceChannel().catch(err => {
-        Logger.error('Erro na tentativa de reconexão:', err);
+        Logger.error('❌ Erro na tentativa de reconexão:', err);
       });
     }, delay);
   }
 
   private setupReconnectHandler(): void {
-    // Verificar conexão a cada 5 minutos
+    Logger.info('🔧 Sistema de reconexão automática ativado (verifica a cada 2 minutos)');
+    
+    // Verificar conexão a cada 2 minutos
     setInterval(() => {
       if (!this.connection || this.connection.state.status === VoiceConnectionStatus.Destroyed) {
-        Logger.warn('Conexão de voz perdida. Reconectando...');
-        this.reconnectAttempts = 0;
-        this.joinVoiceChannel();
+        Logger.warn('⚠️ Conexão de voz perdida detectada. Reconectando...');
+        this.reconnectAttempts = 0; // Reset para permitir novas tentativas
+        this.joinVoiceChannel().catch(err => {
+          Logger.error('Erro ao reconectar automaticamente:', err);
+        });
+      } else if (this.connection.state.status === VoiceConnectionStatus.Ready) {
+        // Conexão está ok, apenas log de debug a cada 10 minutos
+        const now = Date.now();
+        if (!this.lastHealthCheck || now - this.lastHealthCheck > 10 * 60 * 1000) {
+          Logger.info('✅ Conexão de voz: Saudável');
+          this.lastHealthCheck = now;
+        }
+      } else {
+        Logger.warn(`⚠️ Conexão de voz em estado: ${this.connection.state.status}`);
       }
-    }, 5 * 60 * 1000);
+    }, 2 * 60 * 1000); // 2 minutos
   }
 
   public disconnect(): void {
